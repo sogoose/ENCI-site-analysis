@@ -13,7 +13,7 @@ import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {Line2} from 'three/addons/lines/Line2.js';
 import {LineGeometry} from 'three/addons/lines/LineGeometry.js';
 import {LineMaterial} from 'three/addons/lines/LineMaterial.js';
-import {buildSectionDxf,buildGuidesDxf} from './section-dxf.js?v=58';
+import {buildSectionDxf,buildGuidesDxf,buildGisDxf} from './section-dxf.js?v=59';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {DRACOLoader} from 'three/addons/loaders/DRACOLoader.js';
 import {KTX2Loader} from 'three/addons/loaders/KTX2Loader.js';
@@ -66,6 +66,7 @@ loader.setKTX2Loader(ktx);
 let year=2026,mode='terrain',stack=false,detail=false,active=null,kind='',localFile=null,serial=0,contextSerial=0,envSerial=0,env=null,opacity=.8,section='A',compare=false,selectedView=null,dirty=true,profiles={},presentProfiles={};
 const enabled=new Set(['buildings']), grids=new Map();
 let buildingUse=false,buildingUseMode='former',buildingUseSummary='',buildingUseCounts=null,formerSelected=null,detailAvailable=false;
+let gisExportBusy=false,gisExportStatus='',gisReserveFailed=false;
 let studyBoundary=true,networkData=null,networkError='',networkBusy=false,networkModel=null;
 let sectionDsmEnabled=true,sectionBuildingsEnabled=true,sectionBackdropEnabled=true,sectionDsmCache=new Map(),sectionDsmWorker=null,sectionDsmPending=null,sectionBuildingCache=new Map();
 const networkLayer=new THREE.Group(),focusLayer=new THREE.Group(),mobilityLayer=new THREE.Group();scene.add(networkLayer,focusLayer,mobilityLayer);let roadFade=cfg.focus?.roadFade??.35,mobilityEnabled=false,mobilityData=null,mobilityBusy=false,mobilityError='',mobilityModel=null;const terrainFadeOriginals=new Map(),terrainFadeVariants=new Map();let terrainFade=0,outsideFade=cfg.focus?.outsideFade??.72,buildingFade=cfg.focus?.buildingFade??.35,focusMaterial=null,focusBuildingMaterial=null,focusTexture=null;
@@ -193,6 +194,9 @@ for(const l of cfg.context.filter(x=>x.year===year&&x.id!=='roads')){
 if(networkBusy)p.append(sub('Loading saved road data…'));if(networkError)p.append(sub(networkError),option('Reload road data',()=>{networkError='';refreshNetwork()},false,'↻'));
 if(year===2026){
  mobilityPanel(p);
+ const gisBtn=option(gisExportBusy?'Preparing GIS DXF…':'Export GIS as DXF',()=>downloadGisDxf(true),false,'↓');gisBtn.disabled=gisExportBusy;p.append(gisBtn);
+ if(gisExportStatus)p.append(sub(gisExportStatus));
+ if(gisReserveFailed){const fallback=option('Export roads & mobility only',()=>downloadGisDxf(false),false,'↓');fallback.disabled=gisExportBusy;p.append(fallback)}
  if(enabled.has('buildings'))toolsPanel.append(focusControl(true));
  toolsPanel.append(roadFadeControl());
  if(enabled.has('buildings'))toolsPanel.append(checkOption('Clean factory mesh',factoryClean,v=>{factoryClean=v;renderContext();renderDrawer()}));
@@ -693,6 +697,20 @@ async function drawSection(){if(mode!=='sections'||!active||stack)return;prepare
 function exportOffset(){return year===2026&&dxfDatum==='source'?Number(cfg.rhino?.presentZOffset||0):0}
 function dxfDatumControl(){const box=el('label',undefined,'dxf-datum');box.append(el('span','DXF coordinates'));const select=el('select');select.setAttribute('aria-label','DXF coordinate datum');select.append(new Option('Original Rhino XYZ','source'),new Option('Corrected NAP XYZ','nap'));select.value=year===2026?dxfDatum:'nap';select.disabled=year!==2026;select.onchange=()=>{dxfDatum=select.value;renderDrawer()};box.append(select);const note=year===2026&&dxfDatum==='source'?'Metres · Z − '+Number(cfg.rhino?.presentZOffset||0)+' m (reduced_site.3dm)':'Metres · Z = m NAP';box.append(el('small',note));return box}
 function saveDxf(data,name){const url=URL.createObjectURL(new Blob([data],{type:'application/dxf'})),a=el('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000)}
+async function downloadGisDxf(includeReserve=true){
+ if(gisExportBusy)return;gisExportBusy=true;gisReserveFailed=false;gisExportStatus='Loading GIS sources…';renderDrawer();
+ try{
+  const network=networkData||await loadStoredNetwork();
+  let mobility=mobilityData;
+  if(!mobility){let last;for(const url of [cfg.mobility.url,'https://raw.githubusercontent.com/sogoose/ENCI-site-analysis/main/assets/context/mobility.json']){try{const d=await json(url);if(d.schema!==1||!Array.isArray(d.paths)||!Array.isArray(d.points))throw Error('Invalid mobility snapshot');mobility=d;break}catch(e){last=e}}if(!mobility)throw last||Error('Mobility snapshot missing')}
+  let reserve=null;
+  if(includeReserve){gisExportStatus='Loading Natura 2000 boundaries…';renderDrawer();try{reserve=reserveData||await fetchReserve()}catch(e){gisReserveFailed=true;throw Error('Natura 2000: '+e.message+' · Retry or export without Natura 2000.');}}
+  const data=buildGisDxf({network,mobility,boundary:walking.boundary,reserve,localXY});
+  saveDxf(data,includeReserve?'ENCI-GIS-Natura2000.dxf':'ENCI-GIS-roads-mobility.dxf');
+  gisExportStatus='DXF generated · local XY metres · Z = 0'+(includeReserve?' · Natura 2000 included':' · Natura 2000 excluded');
+ }catch(e){gisExportStatus='Export failed: '+e.message}
+ finally{gisExportBusy=false;if(mode==='access')renderDrawer()}
+}
 function downloadSectionDxf(){if(!selectedCut||!sectionLast||sectionLast.s.id!==selectedCut.id){say('Select a completed section first.');return}try{const {s,rows,len}=sectionLast,points=rows.at(-1).points,{spans,floor}=sectionBands(s,len,points),zOffset=exportOffset();const data=buildSectionDxf({s,points,spans,floor,landscape:sectionInfo?.landscape,history:compare?rows.slice(0,-1):[],zOffset,year,flip:sectionFlip,buildings:sectionLast.buildings,dsm:sectionLast.dsm?.status==='ready'?sectionLast.dsm.samples:null});saveDxf(data,'ENCI-section-'+sectionNumber(s.id)+'-'+year+'-'+(zOffset?'Rhino-source':'NAP')+'.dxf');say('')}catch(e){say('DXF export failed: '+e.message)}}
 async function downloadGuidesDxf(){const model=active,y=year,cliff=cliffMode,len=cliffLength,source=exportOffset();if(!model)return;try{const index=y===2026?await makeIndex(model):null;if(active!==model||year!==y||mode!=='sections')return;const cuts=(cliff?(cliffData?.candidates||[]).map(c=>lineFor(c,len,cfg.bounds)):cfg.sections).map(s=>({s,points:y===2026?meshProfile(index,s,2):profiles[s.id]?.[y]||sampled(s,y)}));if(!cuts.length)throw Error('No section guides');saveDxf(buildGuidesDxf({cuts,zOffset:source,year:y}),'ENCI-section-guides-'+y+'-'+(source?'Rhino-source':'NAP')+'.dxf');say('')}catch(e){say('DXF export failed: '+e.message)}}
 
