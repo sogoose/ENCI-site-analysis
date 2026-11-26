@@ -83,3 +83,26 @@ export function buildSectionDxf({s,points,spans=[],floor,landscape=null,history=
  return w.finish('ENCI '+year+' / '+s.id+' / local Rhino XYZ metres / Z = NAP - '+zOffset+' m / modelled geology and schematic landscape; 2025 DSM returns, intersected building solids and behind-cut projected building outlines on separate layers; water depth unknown');
 }
 export function buildGuidesDxf({cuts,zOffset=0,year=2026}){const w=writer();w.layer('SECTION_GUIDES',7);w.layer('SECTION_LABELS',7);for(const {s,points} of cuts){runs(points,r=>w.poly('SECTION_GUIDES',r.map(([d,h])=>sectionPoint(s,d,h,zOffset))));const middle=Math.hypot(s.b[0]-s.a[0],s.b[1]-s.a[1])/2,h=heights(points,middle);if(Number.isFinite(h))w.text('SECTION_LABELS',sectionPoint(s,middle,h,zOffset),s.id.replace(/^S0*/,''),7)}return w.finish('ENCI '+year+' / local Rhino XYZ metres / Z = NAP - '+zOffset+' m')}
+
+
+export function buildGisDxf({network,mobility,boundary,reserve,localXY}){
+ const w=writer(), z=p=>{if(!Array.isArray(p)||!Number.isFinite(p[0])||!Number.isFinite(p[1]))throw Error('Invalid GIS coordinate');return [p[0],p[1],0]};
+ const defs={road:['ROAD',7],path:['WALKING_PATH',4],steps:['STEPS',30],cycle:['CYCLE_PATH',5],busRoute:['BUS_ROUTE',6],bus:['BUS_STOP',6],bikeParking:['BIKE_PARKING',5],bikeRental:['BIKE_RENTAL',5]};
+ for(const [name,aci] of Object.values(defs))w.layer(name,aci);
+ const poly=(name,pts,closed=false)=>{
+  if(!Array.isArray(pts))throw Error('Invalid GIS geometry');
+  let q=pts.map(z);if(closed&&q.length>1&&q[0][0]===q.at(-1)[0]&&q[0][1]===q.at(-1)[1])q.pop();
+  if(q.length<(closed?3:2))throw Error('Incomplete GIS polyline');
+  w.poly(name,q,closed);
+ };
+ if(!network?.paths?.length||!Array.isArray(mobility?.paths)||!Array.isArray(mobility?.points)||!boundary?.paths?.length)throw Error('GIS source data incomplete');
+ for(const r of [...network.paths,...mobility.paths])if(defs[r.type])poly(defs[r.type][0],r.points);
+ for(const r of mobility.points)if(defs[r.type])w.point(defs[r.type][0],z(r.xy));
+ w.layer('SITE_BOUNDARY',1);for(const ring of boundary.paths)poly('SITE_BOUNDARY',ring,true);
+ if(reserve!==null){
+  w.layer('NATURA_2000',3);let n=0;
+  for(const f of reserve){const g=f.geometry;if(!g)continue;const polys=g.type==='Polygon'?[g.coordinates]:g.type==='MultiPolygon'?g.coordinates:[];for(const p of polys)for(const ring of p){poly('NATURA_2000',ring.map(x=>localXY(x[0],x[1])),true);n++}}
+  if(!n)throw Error('Natura 2000 polygon data unavailable');
+ }
+ return w.finish('ENCI GIS / local Rhino XY metres, Z=0 / OpenStreetMap contributors ODbL / study boundary approximate / '+(reserve===null?'Natura 2000 excluded':'RVO PDOK Natura 2000 full returned polygon boundaries, approximate local georeference'));
+}
